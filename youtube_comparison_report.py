@@ -68,7 +68,7 @@ label{cursor:pointer}select{padding:8px;border:1px solid #c7d2e2;border-radius:6
 .pill{display:inline-flex;gap:8px;align-items:center;background:#f0f4fb;border-radius:7px;padding:9px 12px}
 .scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px}td,th{padding:11px 9px;text-align:left;border-bottom:1px solid #e2e7ef}th{background:#eaf0f8}
 .muted{color:#53667f}.chart{width:100%;min-height:390px}.empty{padding:45px 16px;text-align:center;color:#586982}
-small{color:#54657a}.status{margin-top:14px;font-size:14px;line-height:1.6}
+small{color:#54657a}.key{display:inline-block;width:14px;height:4px;border-radius:2px;margin:0 7px;vertical-align:middle}#launch-table{margin-top:18px}.typical td{font-weight:600;background:#f4f7fb}#launch-table{max-height:560px;overflow:auto}#launch-table th{position:sticky;top:0;z-index:1}.sample{margin-left:8px;vertical-align:middle}[hidden]{display:none!important}.status{margin-top:14px;font-size:14px;line-height:1.6}
 @media(max-width:700px){.wrap{padding:18px 12px}.card{padding:12px}table{min-width:780px}}
 '''
 
@@ -129,14 +129,15 @@ function eligible(c){
   return curves;
 }
 const layout=(title,yTitle,extra={})=>({title:{text:title,font:{size:18}},template:'plotly_white',height:390,
-  margin:{l:65,r:25,t:60,b:75},xaxis:{automargin:true},yaxis:{title:yTitle,automargin:true},
+  margin:{l:65,r:25,t:60,b:75},xaxis:{automargin:true},yaxis:{title:{text:yTitle},automargin:true},
   legend:{orientation:'h',y:-.28},hovermode:'closest',...extra});
 const config={responsive:true,displaylogo:false};
-function plot(id,traces,lay){Plotly.react(id,traces,lay,config);}
-function empty(id,message){Plotly.purge(id);$(id).innerHTML='<div class="empty">'+message+'</div>';}
+function plot(id,traces,lay){const note=$(id).querySelector('.empty');if(note)note.remove();Plotly.react(id,traces,lay,config);}
+function empty(id,message){Plotly.purge(id);$(id).style.height='';$(id).innerHTML='<div class="empty">'+message+'</div>';}
 function update(){
   const list=selected(), period=$('period').value;
   if(!list.length){$('status').textContent='Select at least one channel.';$('summary').innerHTML='';
+    $('launch-info').textContent='';$('launch-table').innerHTML='';
     for(const id of ['gain','rate','changes','launch'])empty(id,'Select a channel to display this chart.');return;}
   const w=windowFor(list,period);
   const partial=!w.valid||list.some(c=>!complete(c,w.start,w.end));
@@ -156,29 +157,172 @@ function update(){
     const cats=summaries.map(s=>s.channel.name);
     plot('changes',[{type:'bar',name:'Title changes',x:cats,y:summaries.map(s=>s.ev.title)},{type:'bar',name:'Thumbnail changes',x:cats,y:summaries.map(s=>s.ev.thumbnail)}],layout('Recorded metadata changes during selected window','Detected changes',{barmode:'group'}));
   } else for(const id of ['gain','rate','changes'])empty(id,'Insufficient shared coverage for this period.');
-  // Launch curves are age-aligned, independent of the selected calendar window.
-  const traces=[];const counts=[];
-  for(const c of list){
-    const curves=eligible(c);counts.push(`${c.name}: ${curves.length}`);
-    for(let j=0;j<curves.length;j++){
-      const {video,points}=curves[j];
-      traces.push({type:'scatter',mode:'lines',x:points.map(p=>p.age),y:points.map(p=>p.views),
-        name:`${c.name} — ${video.title}`,legendgroup:c.id,showlegend:true,line:{color:colorById[c.id],width:2,dash:['solid','dash','dot','dashdot'][j%4]},
-        customdata:points.map(()=>video.title),hovertemplate:'%{customdata}<br>Age: %{x:.1f}h<br>Views: %{y:,.0f}<extra>'+escapeHTML(c.name)+'</extra>'});
-    }
+  updateLaunch(list);
+}
+// Early-life section: age-aligned and independent of the selected calendar window.
+const GUIDES=[24,48,72], GAP=2.5, FINISHED=70.5, MIN_VIDEOS=3, MAX_PICKS=4;
+const SCALE_FROM=4; // The first hours are nearly vertical, so they do not set the bottom of the log scale.
+const pickColors=['#172337','#d6246e','#0b7f8c','#b35900'];
+// Five dash patterns in two tones give ten distinct looks per creator, newest video first.
+const DASHES=['','11px,4px','2px,3px','11px,3px,2px,3px','20px,6px'];
+const darker=hex=>'#'+[1,3,5].map(i=>Math.round(parseInt(hex.slice(i,i+2),16)*.58).toString(16).padStart(2,'0')).join('');
+const GREYS=['#a3aec0','#66758f'];
+function lineStyle(i,tones){return {color:tones[Math.floor(i/DASHES.length)%2],dash:DASHES[i%DASHES.length]||'solid'};}
+const sample=(line,width=2)=>`<svg class="sample" width="46" height="8" aria-hidden="true"><line x1="0" y1="4" x2="46" y2="4" stroke="${line.color}" stroke-width="${width}" ${line.dash&&line.dash!=='solid'?`stroke-dasharray="${line.dash.replace(/px/g,'')}"`:''}/></svg>`;
+let picks=null, pickKey='';
+const at=(pts,h)=>{ // Nearest real reading within 75 minutes; never interpolated.
+  let best=null;
+  for(const p of pts)if(Math.abs(p.age-h)<=GAP/2&&(!best||Math.abs(p.age-h)<Math.abs(best.age-h)))best=p;
+  return best?best.views:NaN;
+};
+function quantile(values,f){
+  const a=values.filter(Number.isFinite).sort((x,y)=>x-y);
+  if(!a.length)return NaN;
+  const i=(a.length-1)*f,l=Math.floor(i);
+  return a[l]+(a[Math.min(l+1,a.length-1)]-a[l])*(i-l);
+}
+function latestCurves(c,limit){
+  const all=eligible(c).sort((a,b)=>b.video.pub-a.video.pub);
+  return limit==='all'?all:all.slice(0,Number(limit));
+}
+function typical(curves){
+  // Only videos followed for the full 72 hours without a long gap. The same videos are used
+  // at every hour; otherwise the median could fall when one dropped out.
+  const done=curves.filter(({points:p})=>p[p.length-1].age>=FINISHED&&p.every((q,i)=>!i||q.age-p[i-1].age<=GAP));
+  const hours=[];
+  for(let h=1;h<=72;h++){
+    const v=done.map(k=>at(k.points,h)).filter(Number.isFinite);
+    const ok=v.length>=MIN_VIDEOS&&v.length===done.length;
+    hours.push({h,n:v.length,med:ok?quantile(v,.5):null,lo:ok?quantile(v,.25):null,hi:ok?quantile(v,.75):null});
   }
-  $('launch-info').textContent='Eligible videos (first observation within 3 hours of publication; at least 12 hours of follow-up): '+counts.join(' · ')+'. Age-aligned curves are independent of the selected calendar period. Dashed guides mark 24, 48 and 72 hours.';
-  if(traces.length){
-    const shapes=[24,48,72].map(h=>({type:'line',xref:'x',yref:'paper',x0:h,x1:h,y0:0,y1:1,line:{color:'#9ca9bc',width:1,dash:'dot'}}));
-    plot('launch',traces,layout('Early-life public views (eligible uploads only)','Total public views',{
-      xaxis:{title:'Hours since publication',range:[0,72]},shapes,height:470,legend:{orientation:'h',y:-.3,font:{size:11}}}));
-  } else empty('launch','No eligible uploads yet. Curves will appear when a newly published video has enough observations.');
+  return {n:done.length,hours,ready:hours.some(x=>x.med!==null)};
+}
+function lineXY(points){ // Break the line wherever polling stopped.
+  const x=[],y=[];
+  points.forEach((p,i)=>{
+    if(i&&p.age-points[i-1].age>GAP){x.push((p.age+points[i-1].age)/2);y.push(null);}
+    x.push(p.age);y.push(p.views>0?p.views:null);
+  });
+  return {x,y};
+}
+function bandTraces(t,color,group){
+  const out=[];let run=[];
+  const flush=()=>{
+    if(run.length>1)out.push({type:'scatter',mode:'lines',x:[...run.map(r=>r.h),...run.map(r=>r.h).reverse()],
+      y:[...run.map(r=>r.hi),...run.map(r=>r.lo).reverse()],fill:'toself',fillcolor:color+'26',line:{width:0},
+      hoverinfo:'skip',showlegend:false,legendgroup:group});
+    run=[];
+  };
+  for(const r of t.hours){if(r.med===null)flush();else run.push(r);}
+  flush();return out;
+}
+const short=(s,n=26)=>{const a=[...s];return a.length>n?a.slice(0,n-1).join('').trimEnd()+'…':s;};
+const compact=n=>!Number.isFinite(n)?'—':n>=1e6?(n/1e6).toFixed(1)+'m':n>=1e4?Math.round(n/1e3)+'k':n>=1e3?(n/1e3).toFixed(1)+'k':String(Math.round(n));
+const cell=n=>Number.isFinite(n)?num(n):'—';
+const versus=(v,t)=>{if(!Number.isFinite(v)||!(t>0))return '—';const p=Math.round((v/t-1)*100);return (p>0?'+':p<0?'−':'')+Math.abs(p)+'%';};
+const medianAt=(t,h)=>{const r=t.hours[h-1];return r.med===null?NaN:r.med;};
+let drawnNarrow=null;
+const isNarrow=()=>$('launch').clientWidth<700;
+function drawLaunch(traces,labels,values,scale,hovermode){
+  const narrow=isNarrow(), log=scale==='log', height=narrow?620:740;
+  drawnNarrow=narrow;
+  $('launch').style.height=height+'px'; // Plotly drops layout.height when the window is resized.
+  const good=values.filter(v=>v>0);
+  const top=Math.max(...good)*(log?1.25:1.06), bottom=log?Math.min(...good)*.85:0;
+  const f=v=>log?Math.log10(v):v, range=[f(log?bottom:0)||0,f(top)];
+  const m={l:65,r:narrow?16:215,t:60,b:narrow?130:60}, plotH=height-m.t-m.b;
+  // Labels sit at the line ends; nudge them apart where they would overlap.
+  const placed=labels.map(l=>({...l,px:(f(l.y)-range[0])/(range[1]-range[0])*plotH})).sort((a,b)=>a.px-b.px);
+  placed.forEach((l,i)=>{l.at=i?Math.max(l.px,placed[i-1].at+17):l.px;});
+  const over=placed.length?Math.max(0,placed[placed.length-1].at-plotH):0;
+  const annotations=narrow?[]:placed.map(l=>({x:l.x,y:f(l.y),xref:'x',yref:'y',text:'<span style="color:'+l.color+'">●</span> '+escapeHTML(l.text),
+    showarrow:false,xanchor:'left',xshift:6,yshift:l.at-over-l.px,font:{size:12,color:'#172337'}}));
+  const ticks=[];
+  if(log)for(let e=0;e<9;e++)for(const k of [1,2,5]){const v=k*10**e;if(v>=bottom&&v<=top)ticks.push(v);}
+  plot('launch',traces,layout(narrow?'Early-life public views':'Early-life public views (eligible uploads only)','',{
+    xaxis:{title:{text:'Hours since publication'},range:[0,72.5],tickvals:[0,12,24,36,48,60,72],zeroline:false},
+    yaxis:{title:{text:'Total public views'+(log?' (log scale)':'')},type:log?'log':'linear',range,automargin:true,
+      ...(log?{tickvals:ticks,ticktext:ticks.map(v=>v>=1e6?v/1e6+'m':v>=1e3?v/1e3+'k':String(v))}:{})},
+    shapes:GUIDES.map(h=>({type:'line',xref:'x',yref:'paper',x0:h,x1:h,y0:0,y1:1,line:{color:'#9ca9bc',width:1,dash:'dot'}})),
+    annotations,height,margin:m,showlegend:narrow,legend:{orientation:'h',y:-.2,font:{size:11}},hovermode,hoverlabel:{namelength:-1}}));
+}
+function updateLaunch(list){
+  const limit=$('launch-count').value, single=list.length===1, table=$('launch-table');
+  $('launch-view-label').hidden=single;
+  const view=single?'one':$('launch-view').value;
+  const scale=$('launch-scale').value;
+  const sets=list.map(c=>{const curves=latestCurves(c,limit);return {c,curves,t:typical(curves)};});
+  const traces=[],labels=[],values=[];
+  if(!sets.some(s=>s.curves.length)){
+    $('launch-info').textContent='';table.innerHTML='';
+    empty('launch','No eligible uploads yet. Curves will appear when a newly published video has enough observations.');return;
+  }
+  const addTypical=(s,name,color)=>{
+    traces.push(...bandTraces(s.t,color,s.c.id));
+    traces.push({type:'scatter',mode:'lines',name,legendgroup:s.c.id,x:s.t.hours.map(r=>r.h),y:s.t.hours.map(r=>r.med),
+      customdata:s.t.hours.map(r=>[r.lo,r.hi]),line:{color,width:3},
+      hovertemplate:'%{y:,.0f} (middle half %{customdata[0]:,.0f}–%{customdata[1]:,.0f})<extra>'+escapeHTML(name)+'</extra>'});
+    const drawn=s.t.hours.filter(r=>r.med!==null), end=drawn[drawn.length-1];
+    if(end)labels.push({x:end.h,y:end.med,text:name,color});
+    for(const r of drawn)if(r.h>=SCALE_FROM)values.push(r.lo,r.hi);
+  };
+  const addVideo=(k,c,line,name,legend)=>{
+    const {x,y}=lineXY(k.points);
+    traces.push({type:'scatter',mode:'lines',x,y,name,legendgroup:legend||k.video.id,showlegend:Boolean(name)&&legend!=='skip',line,
+      hovertemplate:'<b>'+escapeHTML(short(k.video.title,70))+'</b><br>%{x:.1f} hours: %{y:,.0f} views<extra>'+escapeHTML(c.name)+'</extra>'});
+    values.push(...k.points.filter(p=>p.age>=SCALE_FROM).map(p=>p.views));
+  };
+  const which=limit==='all'?'all eligible videos':`the latest ${limit} eligible videos`;
+  if(view==='one'){
+    const s=sets[0], color=colorById[s.c.id], key=s.c.id+'|'+limit;
+    if(key!==pickKey){pickKey=key;picks=[s.curves[0].video.id];}
+    s.curves.forEach((k,i)=>{if(!picks.includes(k.video.id))addVideo(k,s.c,{...lineStyle(i,GREYS),width:1.4},'','skip');});
+    if(s.t.ready)addTypical(s,'Typical video',color);
+    picks.forEach((id,i)=>{
+      const k=s.curves.find(v=>v.video.id===id);if(!k)return;
+      addVideo(k,s.c,{color:pickColors[i],width:2.5},short(k.video.title));
+      const end=k.points[k.points.length-1];labels.push({x:end.age,y:end.views,text:short(k.video.title),color:pickColors[i]});
+    });
+    drawLaunch(traces,labels,values,scale,'closest');
+    $('launch-info').textContent=`${s.c.name}: ${which} (${s.curves.length} shown). `+(s.t.ready?`The bold line is the median of the ${s.t.n} followed for the full 72 hours without a long gap, and the shaded band is their middle half. `:'Too few videos have complete readings for 72 hours to show a typical line. ')+`Grey lines are individual videos, matched to the line samples below: hover to identify one, or tick up to ${MAX_PICKS} below to highlight them.`;
+    const score=k=>{for(const h of [72,48,24]){const v=at(k.points,h),m=medianAt(s.t,h);if(Number.isFinite(v)&&m>0)return {h,v,m,r:v/m};}return null;};
+    const rows=s.curves.map(k=>({k,s:score(k)})).sort((a,b)=>(b.s?b.s.r:-1)-(a.s?a.s.r:-1));
+    table.innerHTML='<table><thead><tr><th>Show</th><th>Video</th><th>Published</th><th>24h</th><th>48h</th><th>72h</th><th>Compared with typical</th></tr></thead><tbody>'
+      +rows.map(({k,s:z})=>{const i=picks.indexOf(k.video.id),on=i>=0;
+        return `<tr><td><input type="checkbox" data-pick="${escapeHTML(k.video.id)}" aria-label="Highlight ${escapeHTML(k.video.title)}" ${on?'checked':''} ${!on&&picks.length>=MAX_PICKS?'disabled':''}>${on?sample({color:pickColors[i]},3):sample(lineStyle(s.curves.indexOf(k),GREYS))}</td><td>${escapeHTML(k.video.title)}${k===s.curves[0]?' <small>(newest)</small>':''}</td><td>${new Date(k.video.pub).toLocaleDateString('en-GB',{timeZone:'UTC',day:'numeric',month:'short'})}</td>${GUIDES.map(h=>`<td>${cell(at(k.points,h))}</td>`).join('')}<td>${z?`<b>${versus(z.v,z.m)}</b> <small>at ${z.h}h</small>`:'—'}</td></tr>`;}).join('')
+      +(s.t.ready?`<tr class="typical"><td></td><td>Typical video (median)</td><td></td>${GUIDES.map(h=>`<td>${cell(medianAt(s.t,h))}</td>`).join('')}<td></td></tr>`:'')+'</tbody></table>';
+    return;
+  }
+  if(view==='typical')for(const s of sets){if(s.t.ready)addTypical(s,s.c.name,colorById[s.c.id]);}
+  else for(const s of sets){
+    s.curves.forEach((k,i)=>addVideo(k,s.c,{...lineStyle(i,[colorById[s.c.id],darker(colorById[s.c.id])]),width:1.8},i?'':s.c.name,s.c.id));
+    const ends=s.curves.map(k=>k.points[k.points.length-1]).filter(p=>p.age>=FINISHED);
+    if(ends.length)labels.push({x:72,y:quantile(ends.map(p=>p.views),.5),text:s.c.name,color:colorById[s.c.id]});
+  }
+  const missing=sets.filter(s=>!s.t.ready).map(s=>s.c.name);
+  if(traces.length)drawLaunch(traces,labels,values,scale,view==='typical'?'x unified':'closest');
+  else empty('launch','Not enough videos have been followed for 72 hours yet.');
+  $('launch-info').textContent=(view==='typical'
+    ?`Each line is a creator's typical (median) video, from ${which} per creator that were followed for the full 72 hours without a long gap. Shading shows the middle half of those videos. ${missing.length?`Too few videos to show: ${missing.join(', ')}. `:''}`
+    :`Every line is one video, from ${which} per creator. Match its line style to the list below, or hover to identify it. `)+'Tick a single creator above to see how each of their videos compares.';
+  if(view==='videos'){
+    table.innerHTML='<table><thead><tr><th>Line</th><th>Creator</th><th>Video</th><th>24h</th><th>48h</th><th>72h</th></tr></thead><tbody>'
+      +sets.map(s=>s.curves.map((k,i)=>`<tr><td>${sample(lineStyle(i,[colorById[s.c.id],darker(colorById[s.c.id])]))}</td><td>${escapeHTML(s.c.name)}</td><td>${escapeHTML(k.video.title)}</td>${GUIDES.map(h=>`<td>${cell(at(k.points,h))}</td>`).join('')}</tr>`).join('')).join('')+'</tbody></table>';
+    return;
+  }
+  table.innerHTML='<table><thead><tr><th>Creator</th><th>Videos used</th><th>Typical views at 24h</th><th>48h</th><th>72h</th></tr></thead><tbody>'
+    +sets.map(s=>`<tr><td><span class="key" style="background:${colorById[s.c.id]}"></span>${escapeHTML(s.c.name)}</td><td>${s.t.n}</td>${GUIDES.map(h=>`<td>${cell(medianAt(s.t,h))}</td>`).join('')}</tr>`).join('')+'</tbody></table>';
 }
 function escapeHTML(str){return String(str).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 $('channel-list').innerHTML=channels.map(c=>`<label class="pill"><input type="checkbox" data-channel="${escapeHTML(c.id)}" checked> ${escapeHTML(c.name)}</label>`).join('');
 $('channel-list').addEventListener('change',e=>{if(e.target.matches('input[data-channel]')){
   const id=e.target.dataset.channel;if(e.target.checked)chosen.add(id);else chosen.delete(id);update();}});
 $('period').addEventListener('change',update);
+window.addEventListener('resize',()=>{if(drawnNarrow!==null&&chosen.size&&isNarrow()!==drawnNarrow)updateLaunch(selected());});
+for(const id of ['launch-count','launch-view','launch-scale'])$(id).addEventListener('change',()=>updateLaunch(selected()));
+$('launch-table').addEventListener('change',e=>{const id=e.target.dataset.pick;if(!id)return;
+  picks=e.target.checked?[...picks,id].slice(0,MAX_PICKS):picks.filter(v=>v!==id);updateLaunch(selected());
+  const again=[...document.querySelectorAll('[data-pick]')].find(x=>x.dataset.pick===id);if(again)again.focus();});
 update();
 '''
 
@@ -204,13 +348,19 @@ def build(channels, output):
             'A per-video growth rate uses its first and last available readings in that period.</p></section>'
             '<section class="card"><div class="chart" id="gain"></div></section>'
             '<section class="card"><div class="chart" id="rate"></div></section>'
-            '<section class="card"><h2>Early-life comparisons</h2><p id="launch-info" class="muted"></p><div class="chart" id="launch"></div></section>'
+            '<section class="card"><h2>Early-life comparisons</h2><div class="controls">'
+            '<label>Videos per creator <select id="launch-count"><option value="5" selected>Latest 5</option><option value="10">Latest 10</option>'
+            '<option value="all">All</option></select></label>'
+            '<label id="launch-view-label">Show <select id="launch-view"><option value="typical" selected>Typical video</option><option value="videos">Every video</option></select></label>'
+            '<label>Scale <select id="launch-scale"><option value="linear" selected>Normal</option><option value="log">Log</option></select></label></div>'
+            '<p id="launch-info" class="muted"></p><div class="chart" id="launch"></div><div class="scroll" id="launch-table"></div></section>'
             '<section class="card"><div class="chart" id="changes"></div></section>'
             '<section class="card"><h2>Reading the comparisons</h2><p>The period selector is anchored to the latest timestamp shared by the selected channels. '
             'If a channel does not cover the requested full period, the growth comparison is withheld rather than silently shortened. '
             'Select fewer channels or All shared history to compare the data that exists.</p>'
             '<p>Early-life curves are independent of the calendar-period filter: each starts at the observed time since publication, '
-            'not an invented zero-view baseline. The 24/48/72-hour guides are reference points, not interpolated milestones.</p></section>'
+            'not an invented zero-view baseline. Eligible videos were first observed within 3 hours of publication and followed for at least 12 hours. '
+            'Lines break where readings are more than 2.5 hours apart. Values at 24, 48 and 72 hours use the nearest reading within 75 minutes, never an estimate.</p></section>'
             '</main><script>' + script + '</script></body></html>')
     output.parent.mkdir(parents=True, exist_ok=True)
     tmp = output.with_suffix('.tmp')
