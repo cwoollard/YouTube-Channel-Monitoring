@@ -12,6 +12,42 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from plotly.offline import plot
 
+GAP_HOURS = 2.5  # Longer than this between readings counts as missing data.
+
+
+def find_outages(times):
+    """Periods when no video at all was observed for more than GAP_HOURS."""
+    times = pd.Series(times).dropna().drop_duplicates().sort_values().reset_index(drop=True)
+    after = times[times.diff() > pd.Timedelta(hours=GAP_HOURS)]
+    return [(times[i - 1], end) for i, end in after.items()]
+
+
+def views_trace(d, **options):
+    """Cumulative views for one video, with the line broken across missing data."""
+    gap = d.observed_at.diff() > pd.Timedelta(hours=GAP_HOURS)
+    # A blank point halfway through each gap stops the line being joined up.
+    blanks = pd.DataFrame({'observed_at': (d.observed_at - d.observed_at.diff() / 2)[gap], 'views': float('nan')})
+    points = pd.concat([d[['observed_at', 'views']], blanks]).sort_values('observed_at')
+    # A reading with gaps on both sides has no line to belong to, so give it a marker.
+    starts = gap | (d.index == d.index[0])
+    alone = set(d.observed_at[starts & starts.shift(-1, fill_value=True)])
+    if len(d) < 12:
+        options['mode'] = 'lines+markers'
+    elif alone:
+        options.update(mode='lines+markers', marker=dict(line_width=0, size=[6 if x in alone else 0 for x in points.observed_at]))
+    else:
+        options['mode'] = 'lines'
+    return go.Scatter(x=points.observed_at, y=points.views, connectgaps=False, **options)
+
+
+def shade_outages(fig, outages, start, end):
+    for left, right in outages:
+        if right <= start or left >= end:
+            continue
+        label = dict(annotation_text='No data', annotation_position='top left',
+                     annotation_font=dict(size=11, color='#53667f')) if right - left >= pd.Timedelta(days=2) else {}
+        fig.add_vrect(x0=max(left, start), x1=min(right, end), fillcolor='#8493a8', opacity=.25, line_width=0, layer='below', **label)
+
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
@@ -61,13 +97,19 @@ def main():
     last = obs.groupby('video_id').tail(1).sort_values('published', ascending=False)
     chosen = last.head(a.max_videos)['video_id'].tolist()
     titles = {r.video_id: str(r.title or r.video_id) for r in last.itertuples()}
+    outages=find_outages(obs.observed_at)
     figures=[]
     for kind in ['views','views_per_hour']:
         fig=go.Figure()
         for vid in chosen:
             d=obs[obs.video_id==vid]
-            fig.add_trace(go.Scatter(x=d.observed_at,y=d[kind],name=titles[vid][:60],mode='lines+markers' if len(d)<12 else 'lines',connectgaps=False,
-                hovertemplate='%{x}<br>%{y:,.1f}<extra>%{fullData.name}</extra>'))
+            style=dict(name=titles[vid][:60],hovertemplate='%{x}<br>%{y:,.1f}<extra>%{fullData.name}</extra>')
+            if kind=='views':
+                fig.add_trace(views_trace(d,**style))
+            else:
+                fig.add_trace(go.Scatter(x=d.observed_at,y=d[kind],mode='lines+markers' if len(d)<12 else 'lines',connectgaps=False,**style))
+        plotted=obs[obs.video_id.isin(chosen)].observed_at
+        shade_outages(fig,outages,plotted.min(),plotted.max())
         fig.update_layout(title='Cumulative public views' if kind=='views' else 'Views per hour (gaps >2.5h excluded)',height=490,
                           xaxis_title='Observation time (UTC)',yaxis_title='Views' if kind=='views' else 'Views/hour',hovermode='x unified',legend=dict(orientation='h',y=-.2),margin=dict(l=55,r=30,t=60,b=60))
         figures.append(fig)
@@ -77,7 +119,7 @@ def main():
     for vid in last['video_id'].tolist():
         d=obs[obs.video_id==vid]
         fig=make_subplots(specs=[[{'secondary_y':True}]])
-        fig.add_trace(go.Scatter(x=d.observed_at,y=d.views,name='Views',mode='lines'),secondary_y=False)
+        fig.add_trace(views_trace(d,name='Views'),secondary_y=False)
         fig.add_trace(go.Scatter(x=d.observed_at,y=d.views_per_hour,name='Views/hour (adjusted)',mode='lines',connectgaps=False,customdata=d[['view_delta']].to_numpy(),hovertemplate='%{x}<br>Rate: %{y:.1f}/hour<br>Raw view change: %{customdata[0]:+.0f}<extra></extra>'),secondary_y=True)
         fig.add_trace(go.Scatter(x=d.observed_at,y=d.rolling_6h,name='6h rolling rate',mode='lines',connectgaps=False,line=dict(width=3)),secondary_y=True)
         revisions=d[d.negative_adjustment & d.views_per_hour.notna()]
@@ -86,6 +128,7 @@ def main():
         for r in changes[(changes.video_id==vid)&changes.change_type.isin(['title_changed','thumbnail_changed'])].itertuples():
             if pd.notna(r.changed_at):
                 fig.add_vline(x=r.changed_at.to_pydatetime().timestamp()*1000,line_dash='dot',line_color='gray')
+        shade_outages(fig,outages,d.observed_at.min(),d.observed_at.max())
         fig.update_layout(title=titles[vid],height=380,hovermode='x unified',margin=dict(l=55,r=45,t=65,b=45))
         fig.update_yaxes(title_text='Cumulative views',secondary_y=False)
         fig.update_yaxes(title_text='Views/hour',secondary_y=True)
@@ -127,7 +170,7 @@ def main():
     .data th{{background:#eaf0f8}}.note{{background:#fff8e8;padding:16px;border-left:4px solid #e0a522}}
     </style></head><body><main><h1>YouTube Channel Monitoring Report</h1>
     <p><b>{start} – {end}</b> · {len(obs):,} observations · {obs.video_id.nunique()} videos · {len(changes)} recorded events</p>
-    <div class="note"><b>Interpretation:</b> Public view totals are shared across title/thumbnail variants. A title appearing in a poll does not identify which version individual viewers saw or prove that it increased clicks. Zero-growth hours are shown at zero; downward public-count revisions are marked separately and plotted at zero. Six-hour rolling rates require at least three observations spanning two hours and never bridge gaps over 2.5 hours. View rates across long gaps are excluded; no missing hourly values are invented. Before/after changes are not causal estimates. Dotted markers indicate recorded metadata changes only.</div>
+    <div class="note"><b>Interpretation:</b> Public view totals are shared across title/thumbnail variants. A title appearing in a poll does not identify which version individual viewers saw or prove that it increased clicks. Zero-growth hours are shown at zero; downward public-count revisions are marked separately and plotted at zero. Six-hour rolling rates require at least three observations spanning two hours and never bridge gaps over 2.5 hours. View rates across long gaps are excluded; no missing hourly values are invented. Lines break where readings are more than 2.5 hours apart, and grey bands mark times when nothing was collected for the whole channel. Before/after changes are not causal estimates. Dotted markers indicate recorded metadata changes only.</div>
     <section class="card">{parts[0]}</section><section class="card">{parts[1]}</section>
     <h2>Individual video timelines</h2><p>Choose any monitored video, including older uploads such as the vintage tent video. Each chart shows cumulative views, hourly rate, six-hour rolling rate and recorded changes.</p><label for="video-picker"><b>Video:</b></label><br><select id="video-picker">{options}</select>{''.join(detail_html)}
     <section class="card"><h2>Latest video statistics</h2>{summary.to_html(index=False,escape=False,classes='data')}</section>
