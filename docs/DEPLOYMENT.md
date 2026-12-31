@@ -21,3 +21,14 @@ sudo systemctl enable --now wifi-watchdog.timer
 ```
 
 View its activity with `journalctl -u wifi-watchdog.service`. Turn it off with `sudo systemctl disable --now wifi-watchdog.timer`. Rerun the deploy command after changing the script.
+
+## Year by year totals
+
+The hourly monitors only follow each creator's newest videos. A weekly job lists all of their public videos, for the "Year by year" page. It makes about 60 requests in total, 5 seconds apart, and stops if YouTube refuses one. The page keeps showing the last good figures.
+
+```bash
+bash scripts/deploy-systemd.sh --catalogue
+sudo systemctl enable --now youtube-catalogue.timer
+```
+
+The figures start from `baselines/catalogue-2026-12-31.json` and are updated in `data/catalogue.json`. View its activity with `journalctl -u youtube-catalogue.service`. A creator missing from the baseline is skipped.
