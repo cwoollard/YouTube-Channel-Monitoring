@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the network and recover Wi-Fi if it is down
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wifi-watchdog
+RuntimeDirectory=wifi-watchdog
+RuntimeDirectoryPreserve=yes
+StateDirectory=wifi-watchdog
+TimeoutStartSec=3min

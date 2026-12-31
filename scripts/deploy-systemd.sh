@@ -16,7 +16,7 @@ if [[ "$EUID" -eq 0 ]]; then
 fi
 
 usage() {
-    echo "Usage: $0 [--monitors|--backups|--publisher|--enable-publishing|--disable-publishing|--all]"
+    echo "Usage: $0 [--monitors|--backups|--publisher|--enable-publishing|--disable-publishing|--wifi-watchdog|--all]"
     echo
     echo "Installs systemd units without starting or enabling them."
     exit 1
@@ -25,7 +25,7 @@ usage() {
 MODE="${1:-}"
 
 case "$MODE" in
-    --monitors|--backups|--publisher|--enable-publishing|--disable-publishing|--all)
+    --monitors|--backups|--publisher|--enable-publishing|--disable-publishing|--wifi-watchdog|--all)
         ;;
     *)
         usage
@@ -99,6 +99,20 @@ if [[ "$MODE" == "--publisher" ||
     install_template \
         "youtube-publish.service.in" \
         "youtube-publish.service"
+
+fi
+
+if [[ "$MODE" == "--wifi-watchdog" || "$MODE" == "--all" ]]; then
+
+    echo "Installing Wi-Fi watchdog..."
+
+    # Runs as root, so install a root-owned copy outside the user's home.
+    sudo install -m 0755 -o root -g root \
+        "$ROOT/scripts/wifi-watchdog.sh" \
+        "/usr/local/sbin/wifi-watchdog"
+
+    install_timer "wifi-watchdog.service"
+    install_timer "wifi-watchdog.timer"
 
 fi
 
