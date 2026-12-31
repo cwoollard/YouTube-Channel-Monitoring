@@ -74,6 +74,14 @@ class PageTest(unittest.TestCase):
         self.assertIn('2027 so far', page.render(state, names, JAN))
         self.assertEqual(json.dumps(state).count('"channel_id"'), 5)
 
+    def test_over_100k_lists_its_videos(self):
+        data = channel(small=99000, big=150000, bigger=2000000)
+        html = page.big_videos('x', 'X', page.yearly(data)[0])
+        self.assertIn('2 videos over 100k', html)
+        self.assertLess(html.index('v=bigger'), html.index('v=big"'))
+        self.assertNotIn('small', html)
+        self.assertEqual(page.big_videos('x', 'X', page.yearly(channel(small=5))[0]), '0')
+
 
 if __name__ == '__main__':
     unittest.main()
