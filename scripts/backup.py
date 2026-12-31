@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Consistent, verifiable YouTube Monitor backups (Python standard library)."""
 import argparse
+from contextlib import closing
 import datetime as dt
 import hashlib
 import json
@@ -52,13 +53,16 @@ def snapshot(config, destination, thumbnail_dir=None, tier='daily', s3_uri=None,
                 raise FileNotFoundError(f'Missing configured database for {ch["id"]}: {source}')
             target = work / 'databases' / (ch['id'] + '.sqlite3')
             # Read-only connection to live DB; SQLite backup API handles WAL safely.
-            with sqlite3.connect(f'file:{source.resolve().as_posix()}?mode=ro', uri=True) as src:
+            with closing(sqlite3.connect(f'file:{source.resolve().as_posix()}?mode=ro', uri=True)) as src:
                 dst = sqlite3.connect(target)
                 try:
                     src.backup(dst)
+                    # Copies inherit WAL mode; switch it off so no -wal/-shm files appear beside them.
+                    if dst.execute('PRAGMA journal_mode=DELETE').fetchone()[0] != 'delete':
+                        raise RuntimeError(f'Could not disable WAL on copy: {ch["id"]}')
                 finally:
                     dst.close()
-            with sqlite3.connect(target) as db:
+            with closing(sqlite3.connect(target)) as db:
                 if db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                     raise RuntimeError(f'Integrity check failed: {ch["id"]}')
                 observations = db.execute('SELECT COUNT(*) FROM observations').fetchone()[0]
