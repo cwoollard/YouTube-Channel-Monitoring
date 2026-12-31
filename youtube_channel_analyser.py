@@ -7,12 +7,14 @@ import argparse
 import html
 import sqlite3
 from pathlib import Path
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from plotly.offline import plot
 
 GAP_HOURS = 2.5  # Longer than this between readings counts as missing data.
+HOUR_US = 3_600_000_000  # Microseconds in an hour.
 
 
 def find_outages(times):
@@ -20,6 +22,31 @@ def find_outages(times):
     times = pd.Series(times).dropna().drop_duplicates().sort_values().reset_index(drop=True)
     after = times[times.diff() > pd.Timedelta(hours=GAP_HOURS)]
     return [(times[i - 1], end) for i, end in after.items()]
+
+
+def rolling_rate(obs):
+    """Views per hour over the six hours up to each reading.
+
+    Expects one row per reading, sorted by video and time, with elapsed_h set.
+    """
+    out = pd.Series(float('nan'), index=obs.index)
+    # Split at gaps >2.5h, so smoothing never bridges missing collection.
+    segments = (obs['elapsed_h'].fillna(0) > GAP_HOURS).groupby(obs['video_id']).cumsum()
+    epoch = pd.Timestamp(0, tz='UTC')
+    for _, segment in obs.groupby([obs['video_id'], segments]):
+        ends = ((segment['observed_at'] - epoch) // pd.Timedelta(microseconds=1)).to_numpy()
+        known = segment['views'].notna().to_numpy()
+        times, counts = ends[known], segment['views'].to_numpy(dtype=float)[known]
+        # First and last known readings in each window, found by binary search.
+        first = np.searchsorted(times, ends - 6 * HOUR_US, side='left')
+        last = np.searchsorted(times, ends, side='right') - 1
+        rows = np.flatnonzero(last - first >= 2)  # At least three readings.
+        first, last = first[rows], last[rows]
+        hours = (times[last] - times[first]) / HOUR_US
+        enough = hours >= 2
+        rates = (counts[last] - counts[first])[enough] / hours[enough]
+        out.loc[segment.index[rows[enough]]] = np.maximum(0, rates)
+    return out
 
 
 def views_trace(d, **options):
@@ -74,25 +101,7 @@ def main():
     # Zero growth is valid. Negative public-count revisions are displayed at zero,
     # but retained as distinct events in the hover text and adjustment table.
     obs['views_per_hour'] = obs['raw_views_per_hour'].clip(lower=0)
-    obs['rolling_6h'] = float('nan')
-    for vid, group in obs.groupby('video_id'):
-        group = group.sort_values('observed_at')
-        # A six-hour window requires a reasonably complete run of observations.
-        # Split at gaps >2.5h, so smoothing never bridges missing collection.
-        segments = (group['elapsed_h'].fillna(0) > 2.5).cumsum()
-        for _, segment in group.groupby(segments):
-            times = segment['observed_at']
-            counts = segment['views']
-            for idx in segment.index:
-                end_time = obs.at[idx, 'observed_at']
-                window = segment[(times >= end_time - pd.Timedelta(hours=6)) & (times <= end_time) & counts.notna()]
-                if len(window) < 3:
-                    continue
-                hours = (window['observed_at'].iloc[-1] - window['observed_at'].iloc[0]).total_seconds() / 3600
-                if hours < 2 or hours > 6.01:
-                    continue
-                delta = window['views'].iloc[-1] - window['views'].iloc[0]
-                obs.at[idx, 'rolling_6h'] = max(0, delta / hours)
+    obs['rolling_6h'] = rolling_rate(obs)
     # Do not treat a long observation gap as an hourly measurement.
     obs.loc[(obs.elapsed_h > 2.5) | (obs.elapsed_h < .1) | obs.views.isna() | obs.groupby('video_id').views.shift().isna(), 'views_per_hour'] = float('nan')
     last = obs.groupby('video_id').tail(1).sort_values('published', ascending=False)
