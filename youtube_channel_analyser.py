@@ -44,8 +44,9 @@ def shade_outages(fig, outages, start, end):
     for left, right in outages:
         if right <= start or left >= end:
             continue
+        # Label only bands wide enough to hold the text, so labels do not collide.
         label = dict(annotation_text='No data', annotation_position='top left',
-                     annotation_font=dict(size=11, color='#53667f')) if right - left >= pd.Timedelta(days=2) else {}
+                     annotation_font=dict(size=11, color='#53667f')) if right - left >= (end - start) * .08 else {}
         fig.add_vrect(x0=max(left, start), x1=min(right, end), fillcolor='#8493a8', opacity=.25, line_width=0, layer='below', **label)
 
 

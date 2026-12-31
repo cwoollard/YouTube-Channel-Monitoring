@@ -41,6 +41,12 @@ class OutageTest(unittest.TestCase):
         self.assertEqual(len(fig.layout.shapes), 1)
         self.assertEqual(fig.layout.annotations[0].text, 'No data')
 
+    def test_narrow_outages_are_shaded_without_a_label(self):
+        fig = go.Figure()
+        hour = lambda h: START + pd.Timedelta(hours=h)
+        report.shade_outages(fig, [(hour(10), hour(14))], hour(0), hour(100))
+        self.assertEqual((len(fig.layout.shapes), len(fig.layout.annotations)), (1, 0))
+
 
 if __name__ == '__main__':
     unittest.main()
