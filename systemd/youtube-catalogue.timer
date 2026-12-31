@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh the year by year video totals weekly and on New Year's Eve
+
+[Timer]
+OnCalendar=Mon *-*-* 04:35:00
+OnCalendar=*-12-31 21:35:00
+RandomizedDelaySec=5min
+Persistent=true
+Unit=youtube-catalogue.service
+
+[Install]
+WantedBy=timers.target

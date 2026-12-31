@@ -1,0 +1,13 @@
+[Unit]
+Description=Refresh the year by year video totals
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=@USER@
+Group=@GROUP@
+WorkingDirectory=@APP_DIR@
+Environment=PYTHONUNBUFFERED=1
+ExecStart=@APP_DIR@/.venv/bin/python @APP_DIR@/youtube_catalogue.py --config @APP_DIR@/channels.json
+TimeoutStartSec=30min

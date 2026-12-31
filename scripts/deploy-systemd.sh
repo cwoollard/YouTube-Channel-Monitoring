@@ -16,7 +16,7 @@ if [[ "$EUID" -eq 0 ]]; then
 fi
 
 usage() {
-    echo "Usage: $0 [--monitors|--backups|--publisher|--enable-publishing|--disable-publishing|--wifi-watchdog|--all]"
+    echo "Usage: $0 [--monitors|--backups|--publisher|--enable-publishing|--disable-publishing|--wifi-watchdog|--catalogue|--all]"
     echo
     echo "Installs systemd units without starting or enabling them."
     exit 1
@@ -25,7 +25,7 @@ usage() {
 MODE="${1:-}"
 
 case "$MODE" in
-    --monitors|--backups|--publisher|--enable-publishing|--disable-publishing|--wifi-watchdog|--all)
+    --monitors|--backups|--publisher|--enable-publishing|--disable-publishing|--wifi-watchdog|--catalogue|--all)
         ;;
     *)
         usage
@@ -113,6 +113,18 @@ if [[ "$MODE" == "--wifi-watchdog" || "$MODE" == "--all" ]]; then
 
     install_timer "wifi-watchdog.service"
     install_timer "wifi-watchdog.timer"
+
+fi
+
+if [[ "$MODE" == "--catalogue" || "$MODE" == "--all" ]]; then
+
+    echo "Installing year by year totals..."
+
+    install_template \
+        "youtube-catalogue.service.in" \
+        "youtube-catalogue.service"
+
+    install_timer "youtube-catalogue.timer"
 
 fi
 
