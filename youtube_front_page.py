@@ -7,6 +7,9 @@ import json
 import math
 from pathlib import Path
 import statistics
+import sys
+
+import youtube_forecast as forecast
 
 H = 3600000  # Milliseconds in an hour.
 
@@ -61,6 +64,16 @@ def times(r):
     return f'{abs(r-1)*100:.0f}% {"above" if r>1 else "below"} usual' if r<2 else f'{r:.1f} times usual'
 LABEL={'ahead':('▲','Ahead of usual'),'usual':('●','About usual'),'behind':('▼','Behind usual')}
 
+def forecasts(channels, newest):
+    """A line for each newest video, and the forecast section. Empty if forecasting fails."""
+    try:
+        videos=forecast.load(channels); byid={v.id:v for v in videos}
+        return {v['id']:forecast.card_line(videos,byid[v['id']]) for v in newest if v['id'] in byid}, forecast.section(channels)
+    except Exception as exc:
+        # The rest of the page is still useful, so carry on without it.
+        print(f'Forecasts failed: {exc!r}', file=sys.stderr, flush=True)
+        return {}, ''
+
 def render(channels):
     """Return the page as HTML. Channels use the format from youtube_comparison_report.load_channel."""
     now=max(c['last'] for c in channels); rows=[s for s in (summarise(c, now) for c in channels) if s]
@@ -72,6 +85,7 @@ def render(channels):
     allr=[min(10,max(.1,r)) for r in allr]
     span=max([1.5]+[max(r,1/r) for r in allr])*1.08
     pos=lambda r:50+50*math.log(min(10,max(.1,r)))/math.log(span)
+    lines,heading=forecasts(channels,[s['new'] for s in rows])
     cards=[]
     for s in rows:
         v=s['new']; head=f'<div class="who"><a class="creator" target="_top" href="?channel={esc(s["id"])}">{esc(s["name"])}</a>'
@@ -81,9 +95,9 @@ def render(channels):
             icon,text=LABEL[s['verdict']]
             dots=''.join(f'<i class="past" style="left:{pos(p/s["usual"]):.1f}%" title="{esc(t)}: {p:,.0f} views at this age"></i>' for p,t in s['past'])
             strip=f'<div class="strip" role="img" aria-label="{s["views"]:,} views, against a usual {s["usual"]:,.0f} at this age"><b class="mid"></b>{dots}<i class="now {s["verdict"]}" style="left:{pos(s["ratio"]):.1f}%" title="This video: {s["views"]:,} views"></i></div>'
-            verdict=f'<div class="verdict"><span class="tag {s["verdict"]}">{icon} {text}</span><span class="block">{times(s["ratio"])}</span><span class="muted block">More views than {s["beats"]} of {len(s["past"])} earlier videos. Usual at this age: {s["usual"]:,.0f}</span></div>'
+            verdict=f'<div class="verdict"><span class="tag {s["verdict"]}">{icon} {text}</span><span class="block">{times(s["ratio"])}</span><span class="muted block">More views than {s["beats"]} of {len(s["past"])} earlier videos. Usual at this age: {s["usual"]:,.0f}</span>{lines.get(v["id"],"")}</div>'
         else:
-            strip='<div class="strip none"></div>'; verdict='<div class="verdict"><span class="tag usual">Not enough data</span><span class="muted block">Fewer than 5 earlier videos have readings at this age.</span></div>'
+            strip='<div class="strip none"></div>'; verdict='<div class="verdict"><span class="tag usual">Not enough data</span><span class="muted block">Fewer than 5 earlier videos have readings at this age.</span>'+lines.get(v['id'],'')+'</div>'
         cards.append(f'<li>{head}{nums}{verdict}{strip}</li>')
     busy=sorted(((gained(v,now),c['name'],v,[p for p in v['points'] if p[1] is not None][-1][1]) for c in channels for v in c['videos'] if v['points'] and gained(v,now) is not None),key=lambda x:-x[0])[:8]
     top=(busy[0][0] if busy else 0) or 1
@@ -103,12 +117,12 @@ ul{{list-style:none;margin:12px 0 0;padding:0}}li{{display:grid;grid-template-co
 .axis{{display:grid;grid-template-columns:minmax(0,1.5fr) 130px minmax(0,1.25fr) minmax(0,1.5fr);gap:20px}}.axis div{{grid-column:4;display:flex;justify-content:space-between}}
 table{{border-collapse:collapse;width:100%;margin-top:10px}}td,th{{padding:9px 8px;border-top:1px solid #e2e7ef;text-align:left;vertical-align:middle}}th{{border:0;font-size:13px;color:#53667f}}.r{{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}}.bar{{width:32%}}.bar span{{display:block;height:10px;background:#5868ec;border-radius:0 4px 4px 0;min-width:2px}}
 @media(max-width:800px){{li{{grid-template-columns:minmax(0,1fr) auto;gap:8px 14px}}.verdict,.strip{{grid-column:1/-1}}.nums{{text-align:right}}.axis{{display:block}}.bar,.wide{{display:none}}h1{{font-size:24px}}}}
-</style></head><body><main><h1>What's happening now</h1><p class="lead">{esc(summary)}</p><p class="muted" id="fresh">Last reading {when(now):%d %b %Y, %H:%M} UTC</p>
+{forecast.CSS}</style></head><body><main><h1>What's happening now</h1><p class="lead">{esc(summary)}</p><p class="muted" id="fresh">Last reading {when(now):%d %b %Y, %H:%M} UTC</p>
 <p class="stale" id="stale" hidden></p>
 <section class="card"><h2>Newest videos</h2><p class="muted" style="margin:0">Each creator's latest video against their own last 10 with readings at the same age, best first.</p><ul>{''.join(cards)}</ul>
 <div class="axis"><div class="muted"><span>fewer views</span><span>usual</span><span>more views</span></div></div>
 <p class="muted">Large dot: this video. Small dots: earlier videos at the same age. "Usual" is the middle one. Ahead or behind means outside the middle half of those videos and at least 10% from usual.</p></section>
-<section class="card"><h2>Getting the most views now</h2><p class="muted" style="margin:0">Average views an hour over about the last 6 hours, across all creators.</p><table><thead><tr><th>Video</th><th class="bar"></th><th class="r">Views an hour</th><th class="r wide">Total views</th></tr></thead><tbody>{table}</tbody></table></section>
+{heading}<section class="card"><h2>Getting the most views now</h2><p class="muted" style="margin:0">Average views an hour over about the last 6 hours, across all creators.</p><table><thead><tr><th>Video</th><th class="bar"></th><th class="r">Views an hour</th><th class="r wide">Total views</th></tr></thead><tbody>{table}</tbody></table></section>
 </main><script>const last={now},h=(Date.now()-last)/36e5,ago=h<1?'less than an hour ago':h<48?Math.round(h)+(Math.round(h)===1?' hour ago':' hours ago'):Math.round(h/24)+' days ago';
 document.getElementById('fresh').textContent='Last reading '+new Date(last).toLocaleString('en-GB',{{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}})+' ('+ago+')';
 if(h>3){{const s=document.getElementById('stale');s.hidden=false;s.textContent='These figures are out of date. The last reading was '+ago+', so the Raspberry Pi may be offline.';}}</script></body></html>'''
