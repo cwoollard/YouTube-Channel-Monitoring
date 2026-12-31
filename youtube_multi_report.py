@@ -60,10 +60,20 @@ def main():
             print(f'Comparison report failed: {exc}', file=sys.stderr, flush=True)
     if not available:
         raise SystemExit('No reports available yet; no landing page replaced.')
-    options = ''.join(f'<option value="{html.escape(filename, quote=True)}">{html.escape(name)}</option>' for _, name, filename in available)
+    front = ''
+    front_file = output / '.front-page.tmp'
+    try:
+        subprocess.run([sys.executable, str(base / 'youtube_front_page.py'), '--config', str(Path(a.config).resolve()), '--output', str(front_file)], check=True)
+        front = front_file.read_text(encoding='utf-8')
+    except (subprocess.CalledProcessError, OSError) as exc:
+        # The creator pages are still useful, so carry on without it.
+        print(f'Front page failed: {exc}', file=sys.stderr, flush=True)
+    finally:
+        front_file.unlink(missing_ok=True)
+    options = ('<option value="now">What\'s happening now</option>' if front else '') + ''.join(f'<option value="{html.escape(filename, quote=True)}">{html.escape(name)}</option>' for _, name, filename in available)
     page = '''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>YouTube Creator Reports</title>
-<style>html,body{margin:0;height:100%;font:16px system-ui,-apple-system,sans-serif;background:#f4f7fb;color:#172337}header{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding:12px max(16px,calc((100% - 1200px)/2));background:#172337;color:white}h1{font-size:20px;margin:0}label{font-weight:600}select{padding:9px;min-width:230px;max-width:95vw;border:1px solid #bac8db;border-radius:7px;font:inherit}iframe{display:block;width:100%;height:calc(100vh - 68px);border:0}small{opacity:.8}</style></head><body><header><h1>YouTube Creator Reports</h1><label for="channel">Creator</label><select id="channel">''' + options + '''</select><small>Independent reports and comparisons</small></header><iframe id="report" title="Creator analytics" loading="eager"></iframe>
-<script>const picker=document.getElementById('channel'),frame=document.getElementById('report');const choices=Array.from(picker.options).map(x=>x.value);const requested=new URLSearchParams(location.search).get('channel');if(requested&&choices.includes('channel-'+requested+'.html'))picker.value='channel-'+requested+'.html';function show(){frame.src=picker.value;const id=picker.value.slice(8,-5);history.replaceState(null,'','?channel='+encodeURIComponent(id));}picker.addEventListener('change',show);show();</script></body></html>'''
+<style>html,body{margin:0;height:100%;font:16px system-ui,-apple-system,sans-serif;background:#f4f7fb;color:#172337}header{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding:12px max(16px,calc((100% - 1200px)/2));background:#172337;color:white}h1{font-size:20px;margin:0}label{font-weight:600}select{padding:9px;min-width:230px;max-width:95vw;border:1px solid #bac8db;border-radius:7px;font:inherit}iframe{display:block;width:100%;height:calc(100vh - 68px);border:0}small{opacity:.8}</style></head><body><header><h1>YouTube Creator Reports</h1><label for="channel">Show</label><select id="channel">''' + options + '''</select><small>Independent reports and comparisons</small></header><iframe id="report" title="Creator analytics" loading="eager"></iframe>
+<script>const nowPage=''' + json.dumps(front).replace('<', '\\u003c') + ''';const picker=document.getElementById('channel'),frame=document.getElementById('report');const choices=Array.from(picker.options).map(x=>x.value);const requested=new URLSearchParams(location.search).get('channel');if(requested==='now'&&nowPage)picker.value='now';else if(requested&&choices.includes('channel-'+requested+'.html'))picker.value='channel-'+requested+'.html';function show(){const now=picker.value==='now',id=now?'now':picker.value.slice(8,-5);if(now){frame.srcdoc=nowPage;}else{frame.removeAttribute('srcdoc');frame.src=picker.value;}history.replaceState(null,'','?channel='+encodeURIComponent(id));}picker.addEventListener('change',show);show();</script></body></html>'''
     dest = output / 'youtube_channel_report.html'
     tmp = output / '.youtube_channel_report.tmp'
     tmp.write_text(page, encoding='utf-8')
