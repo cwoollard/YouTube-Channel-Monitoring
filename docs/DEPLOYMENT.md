@@ -10,3 +10,14 @@
 8. Generate reports, verify all five channels appear once initial data exists, and verify nginx serves them.
 9. Run a restore test from an off-device backup.
 10. Only then consider removing obsolete unit files.
+
+## Wi-Fi watchdog
+
+NetworkManager can stop retrying after a failed Wi-Fi handshake, leaving the Pi running but offline. The watchdog checks the network about every 2 minutes. It reconnects after 2 failed checks, reloads the Wi-Fi driver after 4, and reboots after 7, at most once every 6 hours.
+
+```bash
+bash scripts/deploy-systemd.sh --wifi-watchdog
+sudo systemctl enable --now wifi-watchdog.timer
+```
+
+View its activity with `journalctl -u wifi-watchdog.service`. Turn it off with `sudo systemctl disable --now wifi-watchdog.timer`. Rerun the deploy command after changing the script.
