@@ -16,7 +16,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--config', default='channels.json')
     p.add_argument('--output-dir', default='reports')
-    p.add_argument('--analyser', default='youtube_channel_analyser.py')
+    p.add_argument('--analyser', default='youtube_channel_analyser.py', help='Used only if a creator page fails')
     p.add_argument('--max-videos', type=int, default=12)
     a = p.parse_args()
     base = Path(a.config).resolve().parent
@@ -29,12 +29,22 @@ def main():
         analyser = base / analyser
     channels = json.loads(Path(a.config).read_text(encoding='utf-8'))['channels']
     ids = set()
-    available = []
     for channel in channels:
         cid = channel['id']
         if not cid.isascii() or not cid.replace('-', '').replace('_', '').isalnum() or cid in ids:
             raise ValueError('Invalid or duplicate channel id: ' + cid)
         ids.add(cid)
+    # Creator pages are built together, as forecasts compare each video with every creator's.
+    parts = {channel['id']: output / f'.channel-{channel["id"]}.tmp' for channel in channels}
+    for part in parts.values():
+        part.unlink(missing_ok=True)
+    try:
+        subprocess.run([sys.executable, str(base / 'youtube_creator_page.py'), '--config', str(Path(a.config).resolve()), '--output', str(output / '.channel-{id}.tmp')], check=True)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        print(f'Creator pages failed: {exc}', file=sys.stderr, flush=True)
+    available = []
+    for channel in channels:
+        cid = channel['id']
         db = Path(channel['database'])
         if not db.is_absolute():
             db = base / db
@@ -42,6 +52,12 @@ def main():
         if not db.is_file():
             print(f'Skipping {cid}: no database at {db}', flush=True)
             continue
+        if parts[cid].is_file():
+            os.replace(parts[cid], target)
+            available.append((cid, channel['name'], target.name))
+            continue
+        # Fall back to the older, more technical page.
+        print(f'Using the older page for {cid}', file=sys.stderr, flush=True)
         cmd = [sys.executable, str(analyser), '--db', str(db), '--output', str(target), '--max-videos', str(a.max_videos)]
         try:
             subprocess.run(cmd, check=True)
